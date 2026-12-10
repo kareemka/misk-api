@@ -1,4 +1,10 @@
-import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnApplicationBootstrap,
+  OnModuleDestroy,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { HttpAdapterHost } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
@@ -80,6 +86,8 @@ const LAST_FIX_TTL_SECONDS = 900;
 const ROAD_FACTOR = 1.3;
 const CITY_SPEED_KMH = 25;
 const TRACKING_STATUSES = [BookingStatus.ON_THE_WAY, BookingStatus.ARRIVED];
+/** An HTTP poll counts as "someone is watching" for this long. */
+const POLL_WATCH_MS = 20_000;
 
 /**
  * One WebSocket per signed-in app (path `/ws`):
@@ -107,6 +115,8 @@ export class RealtimeService implements OnApplicationBootstrap, OnModuleDestroy 
   private readonly byUser = new Map<string, Set<Client>>();
   private readonly watchers = new Map<string, Set<Client>>();
   private readonly meta = new Map<string, TrackMeta>();
+  /** When each booking was last polled over HTTP (apps whose socket is down). */
+  private readonly polledAt = new Map<string, number>();
 
   constructor(
     @InjectRepository(Booking) private readonly bookings: Repository<Booking>,
@@ -312,10 +322,44 @@ export class RealtimeService implements OnApplicationBootstrap, OnModuleDestroy 
     if (now - client.lastLocAt < MIN_FIX_GAP_MS) return; // too fast: ignore
     client.lastLocAt = now;
 
+    const everySec = await this.recordFix(client.user!.sub, bookingId, { lat, lng, hdg, spd });
+    this.send(client, { t: 'ack', everySec });
+  }
+
+  // ── HTTP fallback (same rules as the socket) ─────────────
+
+  /** Where this booking's expert is now, for an app that cannot keep a socket open. */
+  async snapshot(
+    user: AuthUser,
+    bookingId: string,
+  ): Promise<{ status: BookingStatus; loc: TrackPoint | null }> {
     const meta = await this.loadMeta(bookingId);
-    if (!meta || meta.expertId !== client.user!.sub || !TRACKING_STATUSES.includes(meta.status)) {
+    if (
+      !meta ||
+      (meta.customerId !== user.sub && meta.expertId !== user.sub && user.role !== UserRole.ADMIN)
+    ) {
+      throw new NotFoundException('الحجز غير موجود');
+    }
+    if (user.sub === meta.customerId) this.polledAt.set(bookingId, Date.now());
+    const loc = TRACKING_STATUSES.includes(meta.status) ? await this.lastFix(bookingId) : null;
+    return { status: meta.status, loc };
+  }
+
+  /**
+   * Saves the expert's position and relays it. Returns how many seconds the phone
+   * should wait before the next one.
+   */
+  async recordFix(
+    expertUserId: string,
+    bookingId: string,
+    fix: { lat: unknown; lng: unknown; hdg?: unknown; spd?: unknown },
+  ): Promise<number> {
+    const { lat, lng, hdg, spd } = fix;
+    const now = Date.now();
+    const meta = await this.loadMeta(bookingId);
+    if (!meta || meta.expertId !== expertUserId || !TRACKING_STATUSES.includes(meta.status)) {
       this.logger.debug(`fix ignored for ${bookingId}: not tracking (${meta?.status ?? 'unknown'})`);
-      return this.send(client, { t: 'ack', everySec: UNWATCHED_EVERY_SEC * 3 }); // not tracking: back off
+      return UNWATCHED_EVERY_SEC * 3; // not tracking: back off
     }
 
     const distKm =
@@ -341,10 +385,8 @@ export class RealtimeService implements OnApplicationBootstrap, OnModuleDestroy 
     const watching = this.watchers.get(bookingId)?.size ?? 0;
     if (watching > 0) this.toWatchers(bookingId, { t: 'loc', bookingId, loc: point });
     // Nobody is looking → tell the phone to send much less often.
-    this.send(client, {
-      t: 'ack',
-      everySec: watching > 0 ? WATCHED_EVERY_SEC : UNWATCHED_EVERY_SEC,
-    });
+    const polled = now - (this.polledAt.get(bookingId) ?? 0) < POLL_WATCH_MS;
+    return watching > 0 || polled ? WATCHED_EVERY_SEC : UNWATCHED_EVERY_SEC;
   }
 
   private async lastFix(bookingId: string): Promise<TrackPoint | null> {
@@ -403,6 +445,8 @@ export class RealtimeService implements OnApplicationBootstrap, OnModuleDestroy 
     // Forget cached booking info nobody asked about recently.
     for (const [id, meta] of this.meta)
       if (now - meta.loadedAt > META_TTL_MS * 5) this.meta.delete(id);
+    for (const [id, at] of this.polledAt)
+      if (now - at > POLL_WATCH_MS) this.polledAt.delete(id);
   }
 
   private toUser(userId: string, message: ServerMessage): void {

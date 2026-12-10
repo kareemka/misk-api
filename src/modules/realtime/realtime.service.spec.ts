@@ -93,4 +93,21 @@ describe('RealtimeService', () => {
     const pushed = await customer.waitFor('booking');
     expect(pushed).toMatchObject({ bookingId: 'b1', status: BookingStatus.ARRIVED });
   });
+
+  it('serves the same position over HTTP, only to the people on the booking', async () => {
+    const customer = { sub: 'c1', role: UserRole.CUSTOMER } as never;
+
+    // The customer is polling, so the expert is asked to keep sending often.
+    await service.snapshot(customer, 'b1');
+    expect(await service.recordFix('e1', 'b1', { lat: 33.32, lng: 44.42 })).toBe(5);
+    const snap = await service.snapshot(customer, 'b1');
+    expect(snap.loc?.lat).toBeCloseTo(33.32);
+
+    // Someone else's fix is ignored, and a stranger cannot read it.
+    await service.recordFix('e2', 'b1', { lat: 1, lng: 1 });
+    expect((await service.snapshot(customer, 'b1')).loc?.lat).toBeCloseTo(33.32);
+    await expect(
+      service.snapshot({ sub: 'x', role: UserRole.CUSTOMER } as never, 'b1'),
+    ).rejects.toThrow();
+  });
 });
