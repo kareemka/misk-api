@@ -57,7 +57,7 @@ async function bootstrap(): Promise<void> {
     SwaggerModule.setup('docs', app, document);
   }
 
-  await app.listen(port);
+  await app.listen(port, env === 'production' ? '127.0.0.1' : '0.0.0.0');
   Logger.log(`🚀 Misk API on http://localhost:${port}/${apiPrefix}  ·  docs: /docs`, 'Bootstrap');
 }
 

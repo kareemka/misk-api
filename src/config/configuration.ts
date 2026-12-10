@@ -54,6 +54,8 @@ export interface AppConfig {
   wallet: {
     /** An expert only receives a request if her wallet covers this % of the service price. */
     minPercent: number;
+    /** Taken from her wallet when a service is completed, as a % of its price. */
+    commissionPercent: number;
   };
   firebase: {
     /** Path to the service-account JSON (Firebase console → Project settings → Service accounts). */
@@ -124,7 +126,10 @@ export default (): AppConfig => {
       apiKey: env.WAHA_API_KEY ?? '',
       session: env.WAHA_SESSION ?? 'default',
     },
-    wallet: { minPercent: int(env.WALLET_MIN_PERCENT, 20) },
+    wallet: {
+      minPercent: int(env.WALLET_MIN_PERCENT, 20),
+      commissionPercent: int(env.WALLET_COMMISSION_PERCENT, 20),
+    },
     firebase: { serviceAccountPath: env.FIREBASE_SERVICE_ACCOUNT_PATH ?? '' },
     dispatch: {
       ringsKm: (env.DISPATCH_RINGS_KM ?? '3,6,10,20,40')

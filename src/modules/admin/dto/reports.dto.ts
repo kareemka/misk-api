@@ -20,6 +20,8 @@ export interface ReportView {
     completed: number;
     cancelled: number;
     revenue: number;
+    /** Misk's share of the completed bookings. */
+    profit: number;
     averageTicket: number;
     completionRate: number;
     newCustomers: number;
@@ -34,6 +36,8 @@ export interface ReportView {
 
 export interface FinanceSummaryView {
   revenue: { today: number; month: number; allTime: number };
+  /** Misk's share (the wallet commission) of that revenue. */
+  profit: { today: number; month: number; allTime: number; percent: number };
   averageTicket: number;
   completedBookings: number;
   wallets: { total: number; expertsWithBalance: number; toppedUp: number; deducted: number };

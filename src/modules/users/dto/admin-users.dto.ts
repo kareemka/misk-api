@@ -22,6 +22,9 @@ export interface AdminCustomerView {
   fullName: string;
   phone: string;
   area: string | null;
+  address: string | null;
+  latitude: number | null;
+  longitude: number | null;
   status: UserStatus;
   createdAt: Date;
   lastLoginAt: Date | null;

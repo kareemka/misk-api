@@ -21,6 +21,9 @@ export class WalletService {
   /** The share of a service's price an expert's wallet must cover (default 20%). */
   readonly minPercent: number;
 
+  /** The share of a completed service's price taken from her wallet (default 20%). */
+  readonly commissionPercent: number;
+
   constructor(
     @InjectRepository(ExpertProfile) private readonly profiles: Repository<ExpertProfile>,
     @InjectRepository(WalletTransaction)
@@ -29,7 +32,9 @@ export class WalletService {
     private readonly dataSource: DataSource,
     config: ConfigService<AppConfig, true>,
   ) {
-    this.minPercent = config.get('wallet', { infer: true }).minPercent;
+    const wallet = config.get('wallet', { infer: true });
+    this.minPercent = wallet.minPercent;
+    this.commissionPercent = wallet.commissionPercent;
   }
 
   required(price: number): number {
@@ -57,6 +62,42 @@ export class WalletService {
         `رصيد محفظتج لا يكفي لهذا الطلب، الحد الأدنى ${this.required(price).toLocaleString('en-US')} د.ع. اشحني محفظتج وحاولي مرة ثانية`,
       );
     }
+  }
+
+  /**
+   * Takes Misk's share of a completed booking. Runs inside the transaction that completes it,
+   * and the unique reference means one booking is charged once. The balance may go below zero
+   * (she took several bookings on the same money): the debt is covered by her next top-up.
+   */
+  async chargeCommission(
+    manager: EntityManager,
+    booking: { id: string; code: string; price: number },
+    expertUserId: string,
+  ): Promise<{ amount: number; balance: number } | null> {
+    const amount = requiredBalance(booking.price, this.commissionPercent);
+    if (amount <= 0) return null;
+    const profile = await manager
+      .getRepository(ExpertProfile)
+      .createQueryBuilder('p')
+      .setLock('pessimistic_write')
+      .where('p.userId = :expertUserId', { expertUserId })
+      .getOne();
+    if (!profile) throw new NotFoundException('الخبيرة غير موجودة');
+
+    const balance = profile.walletBalance - amount;
+    await manager.update(ExpertProfile, { id: profile.id }, { walletBalance: balance });
+    await manager.save(
+      manager.create(WalletTransaction, {
+        expertUserId,
+        amount: -amount,
+        balanceAfter: balance,
+        type: 'commission',
+        note: `عمولة ${this.commissionPercent}% عن الحجز ${booking.code}`,
+        createdBy: null,
+        reference: `commission:${booking.id}`,
+      }),
+    );
+    return { amount, balance };
   }
 
   /**
@@ -91,7 +132,7 @@ export class WalletService {
 
       const signed = type === 'topup' ? amount : -amount;
       const balance = profile.walletBalance + signed;
-      if (balance < 0) {
+      if (type === 'deduction' && balance < 0) {
         throw new BadRequestException(
           `الخصم أكبر من رصيد المحفظة (${profile.walletBalance.toLocaleString('en-US')} د.ع)`,
         );

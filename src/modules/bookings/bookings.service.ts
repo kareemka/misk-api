@@ -371,7 +371,16 @@ export class BookingsService {
     }
     if (action === 'accept') await this.wallet.assertCanTake(user.sub, booking.price);
 
+    let commission: { amount: number; balance: number } | null = null;
     await this.dataSource.transaction(async (manager) => {
+      if (to === BookingStatus.COMPLETED) {
+        // Only one of two simultaneous "complete" requests gets past this line.
+        const claimed = await manager.update(Booking, { id: booking.id, status: from }, { status: to });
+        if (!claimed.affected) {
+          throw new ConflictException('لا يمكن تنفيذ هذا الإجراء على الحجز بحالته الحالية');
+        }
+        commission = await this.wallet.chargeCommission(manager, booking, user.sub);
+      }
       booking.status = to;
       if (action === 'reject') booking.cancelReason = EXPERT_DECLINED_REASON;
       const stage = STAGE_COLUMN[to];
@@ -383,6 +392,16 @@ export class BookingsService {
     });
     await this.invalidateStats();
     this.realtime.publishBooking(booking);
+    // The type is restated because TypeScript cannot see the assignment inside the callback.
+    const charged = commission as { amount: number; balance: number } | null;
+    if (charged) {
+      this.notifications.toUser(
+        user.sub,
+        'wallet',
+        'تم خصم عمولة الطلب',
+        `${charged.amount.toLocaleString('en-US')} د.ع عن الحجز ${booking.code} · الرصيد الحالي ${charged.balance.toLocaleString('en-US')} د.ع`,
+      );
+    }
     return this.toView(booking, user);
   }
 
